@@ -1,7 +1,9 @@
-import sitemap, { type SitemapItem } from '@astrojs/sitemap';
+import { satteri, satteriHeadingIdsPlugin } from '@astrojs/markdown-satteri';
 import mdx from '@astrojs/mdx';
+import sitemap, { type SitemapItem } from '@astrojs/sitemap';
 import { type AstroIntegration } from 'astro';
 import { defineConfig, svgoOptimizer } from 'astro/config';
+import idHastPlugin from './idHastPlugin.ts';
 
 // https://astro.build/config
 const config = defineConfig({
@@ -33,6 +35,7 @@ const config = defineConfig({
   },
   integrations: [mdx(), lastMod(), sm()],
   image: { responsiveStyles: true },
+  markdown: { processor: satteri({ hastPlugins: [satteriHeadingIdsPlugin(), idHastPlugin] }) },
   vite: {
     build: { target: 'esnext', minify: false },
   },
@@ -174,3 +177,4 @@ async function hashFile(path: string): Promise<string> {
 
   return hash.read();
 }
+
