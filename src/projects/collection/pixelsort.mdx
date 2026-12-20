@@ -1,0 +1,256 @@
+---
+name: Pixel Sort
+updated: 2026-12-20
+image: ./pixelsort.png
+imageAlt: A pixel-sorted image of four sheep on a hill
+description: Procedural art on the GPU
+---
+import { Image } from 'astro:assets';
+import comparisonImage from './pixelsort-comparison.png';
+import appImage from './pixelsort-app.png';
+
+<style>{` tb-project[data-id="pixelsort"] {
+  img {
+    width: 100%;
+    max-width: attr(width px);
+    height: auto;
+  }
+
+  svg {
+    use[href="#pixelsort-Pixel"] {
+      fill: hsl(0 0% attr(data-b %));
+    }
+
+    text {
+      fill: var(--fg-primary);
+      font: 4px "Noto Sans Mono", monospace;
+      text-anchor: middle;
+      alignment-baseline: central;
+
+      &.dark {
+        fill: #222;
+      }
+      &.light {
+        fill: #eee;
+      }
+
+      &.yes {
+        fill: #8e8;
+      }
+      &.no {
+        fill: #e88;
+      }
+    }
+
+    line {
+      stroke: var(--fg-primary);
+      stroke-width: 0.4px;
+      stroke-dasharray: 2;
+    }
+
+    .outline {
+      stroke: var(--fg-primary);
+      stroke-width: 0.2px;
+    }
+  }
+}
+
+:root.light {
+  tb-project[data-id="pixelsort"] svg {
+    text.yes {
+      fill: #3db75d;
+    }
+    text.no {
+      fill: #b73d3d;
+    }
+  }
+} `}</style>
+
+<Image src={ comparisonImage } alt="A comparison of an image before and after pixel-sorting" />
+
+<details>
+  <summary>Prerequisite knowledge</summary>
+
+  - Structure of [digital images](https://en.wikipedia.org/wiki/Digital_image "Digital image - Wikipedia") (pixels)
+  - [Parallel processing](https://en.wikipedia.org/wiki/Parallel_computing "Parallel computing - Wikipedia")
+</details>
+
+Pixel sorting is an [algorithmic art](https://en.wikipedia.org/wiki/Algorithmic_art "Algorithmic art - Wikipedia") technique where sorting algorithms are applied to the pixels of images. After playing around with GPU programming, I was reminded of [Acerola's video][acerola] where he implements pixel sorting on the GPU. As he wanted his shader to run live, he sorts pixels in limited-length spans. However, Acerola was sorting with a single thread per span and I had an idea of how I could sort arbitrary length spans in parallel.
+
+As a general technique, pixel sorting can be applied in many different ways, but as an example, I'll define it as sorting contiguous spans of pixels with lightness &gt; 50% by their lightness. Below is an example with 3 spans: the first has two pixels of &lt; 50% lightness, the second, three of &gt; 50%, and the last, one of &lt; 50%. As the middle span has &gt; 50% lightness, it is sorted, whereas the others are not. The order of spans remains the same and pixels do not move between spans. In my examples, I'll just use a single row, as typically pixel sorting is applied to either rows or columns, but not both simultaneously.
+
+<svg viewBox="0 0 70 44" fill="none" style={{ width: `${10 / 40 * 70}em` }}>
+  <defs>
+    <rect id="pixelsort-Pixel" x="-5px" y="-5px" width="10px" height="10px" />
+  </defs>
+
+  <text x="35" y="3">Input</text>
+
+  <use x="10" y="12" href="#pixelsort-Pixel" data-b="35" />
+  <text x="10" y="12" class="light">35%</text>
+  <use x="20" y="12" href="#pixelsort-Pixel" data-b="20" />
+  <text x="20" y="12" class="light">20%</text>
+  <use x="30" y="12" href="#pixelsort-Pixel" data-b="60" />
+  <text x="30" y="12" class="dark">60%</text>
+  <use x="40" y="12" href="#pixelsort-Pixel" data-b="85" />
+  <text x="40" y="12" class="dark">85%</text>
+  <use x="50" y="12" href="#pixelsort-Pixel" data-b="70" />
+  <text x="50" y="12" class="dark">70%</text>
+  <use x="60" y="12" href="#pixelsort-Pixel" data-b="15" />
+  <text x="60" y="12" class="light">15%</text>
+
+  <rect x="5" y="7" width="60" height="10" class="outline" />
+
+  <use x="10" y="32" href="#pixelsort-Pixel" data-b="35" />
+  <text x="10" y="32" class="light">35%</text>
+  <use x="20" y="32" href="#pixelsort-Pixel" data-b="20" />
+  <text x="20" y="32" class="light">20%</text>
+  <use x="30" y="32" href="#pixelsort-Pixel" data-b="60" />
+  <text x="30" y="32" class="dark">60%</text>
+  <use x="40" y="32" href="#pixelsort-Pixel" data-b="70" />
+  <text x="40" y="32" class="dark">70%</text>
+  <use x="50" y="32" href="#pixelsort-Pixel" data-b="85" />
+  <text x="50" y="32" class="dark">85%</text>
+  <use x="60" y="32" href="#pixelsort-Pixel" data-b="15" />
+  <text x="60" y="32" class="light">15%</text>
+
+  <rect x="5" y="27" width="60" height="10" class="outline" />
+
+  <text x="15" y="22" class="no">&lt;50%</text>
+  <line x1="25" y1="17" x2="25" y2="27" />
+  <text x="40" y="22" class="yes">&gt;50%</text>
+  <line x1="55" y1="17" x2="55" y2="27" />
+  <text x="60" y="22" class="no">&lt;50%</text>
+
+  <text x="35" y="41">Sorted</text>
+</svg>
+
+### What's the Problem?
+
+When allocating work when multithreading on the CPU, it is quite easy to dynamically adjust how many tasks need to be done. However, when working on the GPU, the CPU needs to instruct it what to do, but as the image is being processed on the GPU, the CPU can't know how many contiguous spans there are or where they are. Therefore, it is difficult for the CPU to dispatch GPU instructions because the CPU doesn't know what needs doing.
+
+#### Acerola's Solution
+
+To sort each span in parallel, Acerola creates a new mask (an image of the same size with one number per pixel) which starts off completely black. Then, for each span, its length is written to its starting pixel in the mask.
+
+<svg viewBox="0 0 70 44" fill="none" style={{ width: `${10 / 40 * 70}em` }}>
+  <text x="35" y="3">Input</text>
+
+  <use x="10" y="12" href="#pixelsort-Pixel" data-b="35" />
+  <text x="10" y="12" class="light">35%</text>
+  <use x="20" y="12" href="#pixelsort-Pixel" data-b="20" />
+  <text x="20" y="12" class="light">20%</text>
+  <use x="30" y="12" href="#pixelsort-Pixel" data-b="60" />
+  <text x="30" y="12" class="dark">60%</text>
+  <use x="40" y="12" href="#pixelsort-Pixel" data-b="85" />
+  <text x="40" y="12" class="dark">85%</text>
+  <use x="50" y="12" href="#pixelsort-Pixel" data-b="70" />
+  <text x="50" y="12" class="dark">70%</text>
+  <use x="60" y="12" href="#pixelsort-Pixel" data-b="15" />
+  <text x="60" y="12" class="light">15%</text>
+
+  <rect x="5" y="7" width="60" height="10" class="outline" />
+
+  <use x="10" y="32" href="#pixelsort-Pixel" data-b="0" />
+  <text x="10" y="32" class="light">(0)</text>
+  <use x="20" y="32" href="#pixelsort-Pixel" data-b="0" />
+  <text x="20" y="32" class="light">(0)</text>
+  <use x="30" y="32" href="#pixelsort-Pixel" data-b="50" />
+  <text x="30" y="32" class="dark">3</text>
+  <use x="40" y="32" href="#pixelsort-Pixel" data-b="0" />
+  <text x="40" y="32" class="light">(0)</text>
+  <use x="50" y="32" href="#pixelsort-Pixel" data-b="0" />
+  <text x="50" y="32" class="light">(0)</text>
+  <use x="60" y="32" href="#pixelsort-Pixel" data-b="0" />
+  <text x="60" y="32" class="light">(0)</text>
+
+  <rect x="5" y="27" width="60" height="10" class="outline" />
+
+  <text x="15" y="22" class="no">&lt;50%</text>
+  <line x1="25" y1="17" x2="25" y2="27" />
+  <text x="40" y="22" class="yes">&gt;50%</text>
+  <line x1="55" y1="17" x2="55" y2="27" />
+  <text x="60" y="22" class="no">&lt;50%</text>
+
+  <text x="35" y="41">Span length</text>
+</svg>
+
+A GPU thread is then dispatched for each pixel in the image. If the thread's corresponding value in the mask is non-zero, then it is responsible for sorting the span. As typically very few pixels start a span relative to the size of the image, most threads have little work to do, while some are sorting single-threaded. As these sorts take <math><mi>O</mi><mo fence form="prefix" stretchy>(</mo><msup><mi>n</mi><mn>2</mn></msup><mo fence form="postfix" stretchy>)</mo></math> and run on a single thread, the shader is not fast at all.
+
+With some genuinely impressive optimisation (which I will leave to [his video][acerola]), Acerola does improve the performance significantly, but it was still not fast enough, so he put a limit on the length of each span. This creates more, smaller spans, decreasing the worst-case amount of work a single thread has to do and distributing the work more evenly.
+
+#### Tagging and Sorting
+
+Instead of single-threaded sorting, I wanted to sort in parallel. However, as we have seen, dispatching the work in an evenly-distributed manner is difficult as the CPU doesn't know what needs to be sorted. But, what if we just sorted everything, first by value and then by a tag specifying where each pixel should end up? For each sorted span, this tag is the same for all pixels, and for unsorted pixels, it increments.
+
+<svg viewBox="0 0 70 44" fill="none" style={{ width: `${10 / 40 * 70}em` }}>
+  <defs>
+    <rect id="pixelsort-Pixel" x="-5px" y="-5px" width="10px" height="10px" />
+  </defs>
+
+  <text x="35" y="3">Input</text>
+
+  <use x="10" y="12" href="#pixelsort-Pixel" data-b="35" />
+  <text x="10" y="12" class="light">35%</text>
+  <use x="20" y="12" href="#pixelsort-Pixel" data-b="20" />
+  <text x="20" y="12" class="light">20%</text>
+  <use x="30" y="12" href="#pixelsort-Pixel" data-b="60" />
+  <text x="30" y="12" class="dark">60%</text>
+  <use x="40" y="12" href="#pixelsort-Pixel" data-b="85" />
+  <text x="40" y="12" class="dark">85%</text>
+  <use x="50" y="12" href="#pixelsort-Pixel" data-b="70" />
+  <text x="50" y="12" class="dark">70%</text>
+  <use x="60" y="12" href="#pixelsort-Pixel" data-b="15" />
+  <text x="60" y="12" class="light">15%</text>
+
+  <rect x="5" y="7" width="60" height="10" class="outline" />
+
+  <use x="10" y="32" href="#pixelsort-Pixel" data-b="0" />
+  <text x="10" y="32" class="light">0</text>
+  <use x="20" y="32" href="#pixelsort-Pixel" data-b="17" />
+  <text x="20" y="32" class="light">1</text>
+  <use x="30" y="32" href="#pixelsort-Pixel" data-b="33" />
+  <text x="30" y="32" class="light">2</text>
+  <use x="40" y="32" href="#pixelsort-Pixel" data-b="33" />
+  <text x="40" y="32" class="light">2</text>
+  <use x="50" y="32" href="#pixelsort-Pixel" data-b="33" />
+  <text x="50" y="32" class="light">2</text>
+  <use x="60" y="32" href="#pixelsort-Pixel" data-b="50" />
+  <text x="60" y="32" class="light">3</text>
+
+  <rect x="5" y="27" width="60" height="10" class="outline" />
+
+  <text x="15" y="22" class="no">&lt;50%</text>
+  <line x1="25" y1="17" x2="25" y2="27" />
+  <text x="40" y="22" class="yes">&gt;50%</text>
+  <line x1="55" y1="17" x2="55" y2="27" />
+  <text x="60" y="22" class="no">&lt;50%</text>
+
+  <text x="35" y="41">Tag</text>
+</svg>
+
+This can be created in parallel with a partial sum over boundaries between sorted spans and unsorted pixels.
+
+### Implementation
+
+My implementation is available at [github.com/tomBoddaert/PixelSort][repository] but at the time of writing, it is still a work in progress.
+
+[WebGPU](https://webgpu.org/ "WebGPU") is the new standard for GPU programming in the browser. It was created to replace WebGL and introduces [new features](https://threejsroadmap.com/blog/webgl-vs-webgpu-explained "WebGL vs. WebGPU Explained | Three.js Roadmap") such as a modern language (WGSL), compute shader support, and better pipelining and threading for increased performance.
+[wgpu](https://wgpu.rs/ "wgpu: portable graphics library for Rust") is an implementation of the WebGPU standard, written in Rust and used by Firefox. This is the library I have been using this year for messing around with the GPU.
+
+To compute the tag, I used the parallel partial sum as described in ["Data Parallel Algorithms"](https://rsim.cs.illinois.edu/arch/qual_papers/systems/3.pdf "DATA PARALLEL ALGORITHMS") by W. Daniel Hillis and Guy L. Steele Jr.
+
+[Radix sort](https://en.wikipedia.org/wiki/Radix_sort "Radix sort - Wikipedia") is commonly used for sorting on the GPU as it parallelises well and is relatively simple. My implementation is modelled after ["Introduction to GPU Radix Sort"](https://gpuopen.com/download/Introduction_to_GPU_Radix_Sort.pdf "Introduction to GPU Radix Sort") by Takahiro Harada and Lee Howes, and sorts the tagged pixels. This radix sort has complexity <math><mi>O</mi><mo fence form="prefix" stretchy>[</mo><mi>b</mi><mo fence form="prefix" stretchy>(</mo><mfrac><mi>n</mi><mi>p</mi></mfrac><mo>+</mo><mo lspace="0%">log</mo><mi>p</mi><mo fence form="postfix" stretchy>)</mo><mo fence form="postfix stretchy">]</mo></math>, where <math><mi>b</mi></math> is the number of bits we are sorting by (in our case 8 for the lightness, 16 for the tag, 24 total), <math><mi>n</mi></math> is the number of elements (the row width), and <math><mi>p</mi></math> is the number of processors.
+
+As the number of pixels in a reasonably-sized image far exceeds the number of cores in current GPUs, I dispatch a single workgroup to sort each row, which decreases the synchronisation required. Previously, the algorithm was implemented over several dispatches, synchronising the state between workgroups before each; but with one workgroup per row, no synchronisation across workgroups is required, so the entire algorithm is executed in a single dispatch.
+
+### App
+
+My implementation lives in a library, so to make it easier to use, I built an app around it with [egui](https://www.egui.rs/ "egui – An immediate mode GUI written in Rust"). It supports horizontal and vertical sorting, multiple sorting ranges, and multiple passes (although it can get a bit slow with a few).
+
+<Image src={ appImage } alt="The PixelSort app interface" />
+
+This app is available in the same [repository][repository] (see the README for more information). If you enjoy playing around with it, stars ⭐ are always appreciated on GitHub! And, if you use this in any of your own art, I'd love to know about it ([contact me](/contact "Contact - tomBoddaert")).
+
+[acerola]: https://youtu.be/HMmmBDRy-jE "I Tried Sorting Pixels - YouTube"
+[repository]: https://github.com/tomBoddaert/PixelSort "tomBoddaert/PixelSort: A GPU implementation of the pixel sort procedural art technique"

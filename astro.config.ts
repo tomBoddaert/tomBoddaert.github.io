@@ -50,11 +50,12 @@ const sitemapPriorities: [(string | RegExp), number][] = [
   ['/about', 0.8],
   ['/links', 0.8],
   ['/contact', 0.8],
-  ['/projects', 0.8],
-  ['/flagsCustomiser', 0.4],
-  ['/flags', 0.2],
 
   [/^\/projects\//, 0.6],
+  ['/projects', 0.4],
+
+  ['/flagsCustomiser', 0.4],
+  ['/flags', 0.2],
 ];
 
 import * as crypto from 'node:crypto';
