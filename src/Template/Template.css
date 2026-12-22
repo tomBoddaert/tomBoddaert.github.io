@@ -114,6 +114,7 @@ main {
   border-left: none;
   background-color: var(--bg-primary);
   padding: 30px;
+  overflow-wrap: break-word;
 }
 
 /* Sidebar */
